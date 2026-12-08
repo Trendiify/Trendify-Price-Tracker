@@ -2,17 +2,11 @@
 // نسخه‌ی تک‌فایلی ربات دنبال‌کننده‌ی قیمت (فلوی کاملاً دکمه‌ای، بدون نیاز به CSS)
 // این فایل مخصوص کسانی است که می‌خواهند بدون نصب هیچ‌چیزی روی کامپیوتر،
 // فقط از طریق سایت Cloudflare (ویرایشگر آنلاین) کد را بچسبانند.
-//
-// شامل: پردازش HTML نامنظم بدون خطا، تشخیص JSON-LD، fallback به سرویس رندر
-// (Rendertron روی Render.com) برای سایت‌های جاوااسکریپتی/ضد-ربات، و حالا:
-// 1) حفظ ارقامی که سایت‌ها در تگ‌های inline جدا از هم می‌گذارند (مثل هر رقم
-// قیمت در یک <span> جدا) به‌جای اینکه با فاصله از هم جدا بمانند، 2) فیلتر
-// شماره‌های موبایل ایرانی تا به‌اشتباه به‌عنوان قیمت گرفته نشوند.
+// منطق دقیقاً همان src/*.js است که در یک فایل ادغام شده.
 // ======================================================================
 
 
 // ---------- utils.js ----------
-
 // تبدیل ارقام فارسی/عربی به انگلیسی و پاک‌سازی جداکننده‌ها
 function normalizeDigits(str) {
   const fa = "۰۱۲۳۴۵۶۷۸۹";
@@ -52,11 +46,62 @@ function truncate(str, max) {
 // این الگو روی هر سه نوع رقم (فارسی، عربی، انگلیسی) یکسان کار می‌کند.
 const PRICE_LIKE = /[\d۰-۹٠-٩]{1,3}(?:[,،][\d۰-۹٠-٩]{3})+|[\d۰-۹٠-٩]{2,}(?:\.[\d۰-۹٠-٩]+)?/g;
 
-// کلمات کلیدی که اگر نزدیک عدد باشند، شانس قیمت‌بودنش را بالا می‌برند
+// کلمات کلیدی که اگر نزدیک عدد باشند، شانس قیمت‌بودنش را بالا می‌برند.
+// نکته: اسم ارزها (دلار، یورو) عمداً اینجا نیستند — در سایت‌های نرخ ارز این کلمات
+// توی منو/تیتر/جاهای دیگر هم زیاد تکرار می‌شوند و باعث امتیاز اشتباه می‌شوند؛
+// «قیمت» و «نرخ» به‌تنهایی سیگنال کافی و دقیق‌تری هستند.
 const HINT_WORDS = [
   "price", "cost", "amount", "value", "rate", "rial", "toman",
-  "قیمت", "نرخ", "تومان", "ریال", "مبلغ", "دلار", "یورو",
+  "قیمت", "نرخ", "تومان", "ریال", "مبلغ",
 ];
+
+// برچسب‌های اصلی و بسیار دقیق «مقدار فعلی» (قوی‌ترین سیگنال)
+const PRIMARY_LABEL_WORDS = [
+  "نرخ فعلی", "قیمت فعلی", "آخرین نرخ", "آخرین قیمت", "نرخ لحظه", "قیمت لحظه",
+  "current price", "last price", "latest price",
+];
+
+// کلماتی که یعنی «این عدد همین الان معتبره». توجه: کلمه‌ی «روز» عمداً نیست، چون در
+// «بالاترین قیمت روز» و «نرخ روز گذشته» هم هست و امتیاز اشتباه می‌دهد.
+const CURRENT_VALUE_HINT_WORDS = [
+  "آخرین", "لحظه", "فعلی", "جاری", "اکنون", "الان", "زنده",
+  "live", "current", "latest", "now",
+];
+
+// کلماتی که یعنی این عدد یک آمار/تاریخچه/مقدار جانبی است، نه خودِ مقدار اصلی
+const HISTORICAL_HINT_WORDS = [
+  "تاریخچه", "سابقه", "آرشیو", "گذشته", "دیروز", "قبلی",
+  "بیشترین", "کمترین", "بالاترین", "پایین ترین", "پایین‌ترین", "بازگشایی",
+  "نوسان", "درصد", "تغییر", "میانگین", "حمایت", "مقاومت", "پیوت", "سقف",
+  "history", "archive", "previous", "high", "low", "open", "change",
+];
+
+// اگر بلافاصله قبل از عدد، چیزی شبیه یک زمان (ساعت:دقیقه) باشد (با ارقام فارسی/عربی/
+// انگلیسی)، این عدد تقریباً همیشه یک ردیف جدول تاریخچه است
+const TIME_STAMP_PATTERN = /[\d۰-۹٠-٩]{1,2}\s*:\s*[\d۰-۹٠-٩]{2}\s*$/;
+
+// آیا این عدد در بافت متنی‌اش «قیمت» نیست؟ (تکه‌ای از ساعت، تاریخ، درصد، اعشار، تغییر منفی)
+// دقت: فقط وقتی تکه‌ی کوتاه (۱ تا ۴ رقمی) باشد؛ قیمت‌های بلند هیچ‌وقت ساعت/تاریخ نیستند،
+// حتی اگر قبلشان «:» باشد (مثل «نرخ فعلی: ۲۵۸,۳۲۰,۰۰۰»).
+const DIG = "[\\d۰-۹٠-٩]";
+const RE_CLOCK_BEFORE = new RegExp(DIG + "\\s*:\\s*$");
+const RE_CLOCK_AFTER = new RegExp("^\\s*:\\s*" + DIG);
+const RE_DATE_BEFORE = new RegExp(DIG + "\\s*/\\s*$");
+const RE_DATE_AFTER = new RegExp("^\\s*/\\s*" + DIG);
+const RE_DECIMAL_BEFORE = new RegExp(DIG + "[.٫]$");
+
+function isNonPriceContext(text, index, matchStr) {
+  const digits = normalizeDigits(matchStr).replace(/[^\d]/g, "").length;
+  const before = text.slice(Math.max(0, index - 6), index);
+  const after = text.slice(index + matchStr.length, index + matchStr.length + 6);
+
+  if (digits <= 2 && (RE_CLOCK_BEFORE.test(before) || RE_CLOCK_AFTER.test(after))) return true;
+  if (digits <= 4 && (RE_DATE_BEFORE.test(before) || RE_DATE_AFTER.test(after))) return true;
+  if (RE_DECIMAL_BEFORE.test(before)) return true; // مثل «23» از «1.23»
+  if (/^\s*[%٪]/.test(after)) return true; // درصد
+  if (/(?:^|[\s(|])-$/.test(before)) return true; // تغییر منفی مثل «-500»
+  return false;
+}
 
 // نشانه‌هایی که معمولاً در صفحه‌ی «چالش ضد-ربات» (نه خودِ صفحه‌ی واقعی) دیده می‌شوند.
 // بعضی سایت‌های بزرگ (مثلاً فروشگاه‌های پربازدید) به درخواست‌های خودکار، به‌جای
@@ -80,7 +125,6 @@ function looksLikeBlockPage(text) {
 
 
 // ---------- storage.js ----------
-
 // ---------- آیتم‌های دنبال‌شونده ----------
 
 async function getItems(env, chatId) {
@@ -127,7 +171,6 @@ async function clearState(env, chatId) {
 
 
 // ---------- telegram.js ----------
-
 const API = (env) => `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}`;
 
 // ساخت ساختار کلید شیشه‌ای تلگرام از روی آرایه‌ی ساده
@@ -191,7 +234,6 @@ async function answerCallback(env, callbackQueryId, text = "") {
 
 
 // ---------- scraper.js ----------
-
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
 
@@ -443,16 +485,22 @@ function locate(data, locator) {
     }
     const pos = positions[locator.occurrence] ?? positions[positions.length - 1];
     if (pos !== undefined) {
-      const after = text.slice(pos + locator.anchor.length, pos + locator.anchor.length + 60);
-      const m = after.match(PRICE_LIKE);
-      if (m) {
+      const winStart = pos + locator.anchor.length;
+      const window = text.slice(winStart, winStart + 60);
+      // اولین عدد «واقعاً قیمت‌مانند» بعد از برچسب (ساعت/درصد/اعشار/تغییر را رد می‌کنیم)
+      for (const m of window.matchAll(PRICE_LIKE)) {
+        if (isNonPriceContext(text, winStart + m.index, m[0])) continue;
         const val = extractNumber(m[0]);
         if (!isNaN(val)) return val;
       }
     }
+    // عمداً fallback ترتیبی نداریم: وقتی برچسب هست ولی پیدا نمی‌شود، «چندمین عدد صفحه»
+    // روی صفحه‌های زنده (جدول‌هایی که دائم ردیف جدید می‌گیرند) می‌پرد روی یک عدد
+    // بی‌ربط و باعث هشدار اشتباه می‌شود. بهتر است صادقانه خطا بدهیم.
+    throw new Error("برچسب کنار قیمت دیگر توی صفحه پیدا نشد (شاید ساختار سایت عوض شده)؛ آیتم را دوباره اضافه کن");
   }
 
-  // fallback: اگر انکر پیدا نشد، بر اساس اینکه این عدد چندمین عدد شبیه قیمت در کل صفحه بود امتحان می‌کنیم
+  // فقط اگر از ابتدا هیچ برچسبی نداشتیم، به شماره‌ی ترتیبی تکیه می‌کنیم (کم‌اعتمادترین حالت)
   if (typeof locator.ordinal === "number") {
     const all = [...text.matchAll(PRICE_LIKE)];
     if (all[locator.ordinal]) {
@@ -472,7 +520,6 @@ async function fetchPrice(url, locator, env, opts) {
 
 
 // ---------- discover.js ----------
-
 const ANCHOR_WINDOW = 40; // چند کاراکتر قبل از عدد را برای ساخت anchor بررسی می‌کنیم
 const ANCHOR_MAX_LEN = 30; // طول نهایی anchor
 
@@ -503,17 +550,35 @@ function looksLikePhoneNumber(rawDigits) {
 function buildTextCandidates(text) {
   const results = [];
   const allMatches = [...text.matchAll(PRICE_LIKE)];
+  let previousMatchEnd = 0; // برای اینکه anchor یک عدد، محتوای مربوط به عدد قبلی را قورت ندهد
 
   allMatches.forEach((m, ordinal) => {
     const matchIndex = m.index;
     const value = extractNumber(m[0]);
-    if (isNaN(value) || value < 10 || value > 1_000_000_000_000) return;
+    if (isNaN(value) || value < 10 || value > 1_000_000_000_000) {
+      previousMatchEnd = matchIndex + m[0].length;
+      return;
+    }
 
     // شماره موبایل را اصلاً به‌عنوان قیمت در نظر نمی‌گیریم (نه فقط کم‌امتیاز می‌کنیم)
     const rawDigits = normalizeDigits(m[0]).replace(/[^\d]/g, "");
-    if (looksLikePhoneNumber(rawDigits)) return;
+    if (looksLikePhoneNumber(rawDigits)) {
+      previousMatchEnd = matchIndex + m[0].length;
+      return;
+    }
 
-    const windowStart = Math.max(0, matchIndex - ANCHOR_WINDOW);
+    // تکه‌ی ساعت/تاریخ/درصد/اعشار/تغییر منفی؟ (با بررسی دقیق بافت؛ «نرخ فعلی: ۲۵۸,۳۲۰,۰۰۰»
+    // که قبلش «:» است، به‌اشتباه ساعت حساب نمی‌شود چون عدد بلند است)
+    if (isNonPriceContext(text, matchIndex, m[0])) {
+      previousMatchEnd = matchIndex + m[0].length;
+      return;
+    }
+
+    // نکته‌ی مهم: وقتی چند عدد به‌هم نزدیک‌اند (مثل «آخرین نرخ ۲۹۸,۰۰۰ ۰.۷۴۴٪ ۱۴:۵۰»)،
+    // نباید anchor این عدد از روی برچسب مربوط به عدد *قبلی* ساخته شود؛ پس پنجره را به
+    // انتهای عدد قبلی هم محدود می‌کنیم.
+    const windowStart = Math.max(0, matchIndex - ANCHOR_WINDOW, previousMatchEnd);
+    previousMatchEnd = matchIndex + m[0].length;
     let raw = text.slice(windowStart, matchIndex);
     raw = raw.replace(/[\d۰-۹٠-٩,،.\s]+$/, "");
     const anchor = raw.trim().slice(-ANCHOR_MAX_LEN) || null;
@@ -524,12 +589,30 @@ function buildTextCandidates(text) {
     if (anchor) {
       const anchorStart = text.lastIndexOf(anchor, matchIndex);
       occurrence = countOccurrencesBefore(text, anchor, anchorStart >= 0 ? anchorStart : matchIndex);
-      if (HINT_WORDS.some((w) => anchor.toLowerCase().includes(w))) score += 50;
+
+      // «آخرین نرخ»، «قیمت لحظه‌ای» و مشابه: این دقیقاً همان برچسبی است که سایت‌های
+      // نرخ ارز/قیمت زنده برای مقدار اصلی استفاده می‌کنند؛ خیلی قوی‌تر از یک
+      // کلمه‌ی کلیدی عمومی است.
+      if (PRIMARY_LABEL_WORDS.some((w) => anchor.toLowerCase().includes(w))) score += 150;
+      else if (CURRENT_VALUE_HINT_WORDS.some((w) => anchor.toLowerCase().includes(w))) score += 100;
+      else if (HINT_WORDS.some((w) => anchor.toLowerCase().includes(w))) score += 50;
+
       if (NEGATIVE_HINT_WORDS.some((w) => anchor.includes(w))) score -= 200;
+      if (HISTORICAL_HINT_WORDS.some((w) => anchor.toLowerCase().includes(w))) score -= 80;
+
+      // اگر درست قبل از عدد یک زمان (ساعت:دقیقه) باشد، تقریباً همیشه یعنی این یک
+      // ردیف جدول تاریخچه است (مثل جدول‌های نرخ ارز که هر چند دقیقه رکورد جدید
+      // اضافه می‌کنند)، نه مقدار اصلی/فعلی — باید به‌شدت کم‌امتیاز شود
+      if (TIME_STAMP_PATTERN.test(anchor)) score -= 150;
+
       score += Math.max(0, 30 - anchor.length);
     } else {
       score -= 10; // بدون anchor، قابلیت اعتماد کمتری دارد (ولی همچنان به‌عنوان آخرین راه نگه داشته می‌شود)
     }
+
+    // عدد صحیح کوچک (مثل «۱۸» در «طلای ۱۸ عیار» یا «۷۵۰») تقریباً هیچ‌وقت قیمت نیست؛
+    // مگر اینکه برچسب خیلی قوی داشته باشد که امتیازش را جبران کند
+    if (value < 1000 && Number.isInteger(value) && !/[,،.]/.test(m[0])) score -= 60;
 
     const previewEnd = Math.min(text.length, matchIndex + m[0].length + 15);
     const preview = truncate(normalizeDigits(text.slice(windowStart, previewEnd)), 40);
@@ -561,15 +644,32 @@ function rankCandidates(results) {
   return [...byPrice.values()].sort((a, b) => b.score - a.score).slice(0, 5);
 }
 
+// اگر عدد دقیقاً پیدا نشد (مثلاً چون قیمت زنده بین دیدن کاربر و گرفتن ربات عوض شده)،
+// نزدیک‌ترین اعداد (تا ۲٪ اختلاف) را برمی‌گرداند و approximate=true می‌گذارد
 function matchByValue(results, targetValue) {
-  const filtered = results.filter((c) => Math.abs(c.price - targetValue) < 0.01);
-  const seen = new Map();
-  for (const c of filtered) {
-    const key = locatorKey(c.locator);
-    const existing = seen.get(key);
-    if (!existing || existing.score < c.score) seen.set(key, c);
+  const dedupe = (list) => {
+    const seen = new Map();
+    for (const c of list) {
+      const key = locatorKey(c.locator);
+      const existing = seen.get(key);
+      if (!existing || existing.score < c.score) seen.set(key, c);
+    }
+    return [...seen.values()];
+  };
+
+  const exact = dedupe(results.filter((c) => Math.abs(c.price - targetValue) < 0.01));
+  if (exact.length > 0) {
+    return { list: exact.sort((a, b) => b.score - a.score).slice(0, 5), approximate: false };
   }
-  return [...seen.values()].sort((a, b) => b.score - a.score).slice(0, 5);
+
+  const near = dedupe(
+    results.filter((c) => Math.abs(c.price - targetValue) / targetValue <= 0.02)
+  );
+  near.sort(
+    (a, b) =>
+      Math.abs(a.price - targetValue) - Math.abs(b.price - targetValue) || b.score - a.score
+  );
+  return { list: near.slice(0, 5), approximate: near.length > 0 };
 }
 
 // حدس خودکار: اول دنبال داده‌ی ساختاریافته‌ی رسمی سایت (JSON-LD) می‌گردد، چون خیلی
@@ -596,8 +696,10 @@ async function findByValue(url, targetValue, env) {
   const data = await fetchPageData(url, env);
   const jsonldCandidates = buildJsonLdCandidates(data.jsonLdObjects);
   const textCandidates = buildTextCandidates(data.text);
+  const { list, approximate } = matchByValue([...jsonldCandidates, ...textCandidates], targetValue);
   return {
-    candidates: matchByValue([...jsonldCandidates, ...textCandidates], targetValue),
+    candidates: list,
+    approximate,
     blocked: data.looksBlocked,
     usedRender: data.usedRender,
   };
@@ -605,7 +707,6 @@ async function findByValue(url, targetValue, env) {
 
 
 // ---------- index.js ----------
-
 // ---------- متن‌ها و کیبوردهای ثابت ----------
 
 const MAIN_MENU_TEXT =
@@ -688,13 +789,29 @@ function uniqueId(items, name) {
 async function checkItem(item, env) {
   try {
     const price = await fetchPrice(item.url, item.locator, env, { forceRender: item.needsRender });
+
+    // محافظ: اگر عدد خوانده‌شده خیلی با آخرین قیمت معتبر فرق دارد (بیش از ۴۰٪)، احتمالاً
+    // ربات یک عدد بی‌ربط خوانده، نه اینکه قیمت واقعاً این‌قدر پریده. یک‌بار صبر می‌کنیم؛
+    // فقط اگر چک بعدی هم تقریباً همان عدد را داد، قبولش می‌کنیم (مثلاً حراج واقعی).
+    if (item.lastPrice > 0) {
+      const deviation = Math.abs(price - item.lastPrice) / item.lastPrice;
+      if (deviation > 0.4) {
+        const confirmed =
+          item.pendingPrice > 0 && Math.abs(price - item.pendingPrice) / item.pendingPrice < 0.02;
+        if (!confirmed) {
+          item.pendingPrice = price;
+          return { ok: true, justAlerted: false, suspicious: true };
+        }
+      }
+    }
+    delete item.pendingPrice;
+
     item.lastPrice = price;
     const reached =
       item.direction === "below" ? price <= item.targetPrice : price >= item.targetPrice;
     const justAlerted = reached && !item.alerted;
-    if (reached) item.alerted = true;
-    else item.alerted = false;
-    return { ok: true, justAlerted };
+    item.alerted = reached;
+    return { ok: true, justAlerted, suspicious: false };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -813,9 +930,9 @@ async function handleMessage(update, env) {
 
     await renderStep(env, chatId, anchor, "🔎 دارم دنبال این عدد توی صفحه می‌گردم...");
 
-    let matches, blocked, usedRender;
+    let matches, blocked, usedRender, approximate;
     try {
-      ({ candidates: matches, blocked, usedRender } = await findByValue(state.url, target, env));
+      ({ candidates: matches, blocked, usedRender, approximate } = await findByValue(state.url, target, env));
     } catch (err) {
       await setState(env, chatId, { step: "await_value", url: state.url, anchor });
       await renderStep(env, chatId, anchor, `❌ نتونستم صفحه رو بخونم:\n${err.message}`, kb([[{ text: "❌ انصراف", data: "cancel" }]]));
@@ -841,7 +958,7 @@ async function handleMessage(update, env) {
       return;
     }
 
-    if (matches.length === 1) {
+    if (matches.length === 1 && !approximate) {
       const m = matches[0];
       await setState(env, chatId, { step: "name", url: state.url, locator: m.locator, price: m.price, anchor, usedRender });
       await renderStep(
@@ -860,7 +977,9 @@ async function handleMessage(update, env) {
       env,
       chatId,
       anchor,
-      "این عدد رو توی چند جای صفحه پیدا کردم. کدومش قیمت موردنظرته؟",
+      approximate
+        ? "عدد دقیقاً همین رو پیدا نکردم، ولی این اعداد بهش خیلی نزدیکن (قیمت‌های زنده ممکنه از وقتی که خودت دیدی تا وقتی که من صفحه رو گرفتم عوض شده باشن). کدومش درسته؟"
+        : "این عدد رو توی چند جای صفحه پیدا کردم. کدومش قیمت موردنظرته؟",
       candidatesKeyboard(matches)
     );
     return;
@@ -1141,7 +1260,11 @@ async function handleCallback(update, env) {
     const result = await checkItem(item, env);
     if (result.ok) {
       await saveItems(env, chatId, items);
-      const note = result.justAlerted ? "\n\n🔔 به هدف رسید!" : "";
+      const note = result.suspicious
+        ? "\n\n⚠️ عدد خوانده‌شده خیلی با قیمت قبلی فرق داشت؛ برای اطمینان قبولش نکردم و چک بعدی تأییدش می‌کنه."
+        : result.justAlerted
+        ? "\n\n🔔 به هدف رسید!"
+        : "";
       await renderStep(env, chatId, messageId, itemDetailText(item) + note, itemDetailKeyboard(id));
     } else {
       await renderStep(
